@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.18.1)
+project("trainer")
+set(CMAKE_CXX_STANDARD 17)
+
+add_library(trainer SHARED trainer.cpp)
+target_link_libraries(trainer android log EGL GLESv2 dl)
+target_compile_options(trainer PRIVATE -Wno-non-pod-varargs)
