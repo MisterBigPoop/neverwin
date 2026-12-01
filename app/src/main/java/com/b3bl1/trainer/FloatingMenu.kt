@@ -2,6 +2,7 @@ package com.b3bl1.trainer
 
 import android.content.Context
 import android.graphics.PixelFormat
+import android.util.Log
 import android.view.*
 import android.widget.*
 
@@ -16,32 +17,63 @@ class FloatingMenu(private val ctx: Context, private val wm: WindowManager) {
     private external fun nativeSetSmooth(v: Float)
 
     fun show() {
-        view = LayoutInflater.from(ctx).inflate(R.layout.menu_overlay, null)
+        try {
+            view = LayoutInflater.from(ctx).inflate(R.layout.menu_overlay, null)
+        } catch (e: Exception) {
+            Log.e("SF", "inflate failed", e)
+            return
+        }
+        
         lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.START; x = 40; y = 200 }
-        wm.addView(view, lp)
+            PixelFormat.TRANSLUCENT).apply { 
+                gravity = Gravity.TOP or Gravity.START; x = 40; y = 200 
+            }
+            
+        try {
+            wm.addView(view, lp)
+        } catch (e: Exception) {
+            Log.e("SF", "addView failed", e)
+            return
+        }
+        
         setupDrag(view!!.findViewById(R.id.drag_handle))
-        view!!.findViewById<Switch>(R.id.sw_esp).setOnCheckedChangeListener { _, v -> try { nativeSetEsp(v) } catch (_: Throwable) {} }
-        view!!.findViewById<Switch>(R.id.sw_aim).setOnCheckedChangeListener { _, v -> try { nativeSetAim(v) } catch (_: Throwable) {} }
-        view!!.findViewById<Switch>(R.id.sw_silent).setOnCheckedChangeListener { _, v -> try { nativeSetSilent(v) } catch (_: Throwable) {} }
+        
+        view!!.findViewById<Switch>(R.id.sw_esp).setOnCheckedChangeListener { _, v -> 
+            try { nativeSetEsp(v) } catch (e: Throwable) { Log.e("SF","esp setter",e) } 
+        }
+        view!!.findViewById<Switch>(R.id.sw_aim).setOnCheckedChangeListener { _, v -> 
+            try { nativeSetAim(v) } catch (e: Throwable) { Log.e("SF","aim setter",e) } 
+        }
+        view!!.findViewById<Switch>(R.id.sw_silent).setOnCheckedChangeListener { _, v -> 
+            try { nativeSetSilent(v) } catch (e: Throwable) { Log.e("SF","silent setter",e) } 
+        }
+        
         view!!.findViewById<SeekBar>(R.id.seek_fov).setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { try { nativeSetFov(p.toFloat()) } catch (_: Throwable) {} }
+            override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { 
+                try { nativeSetFov(p.toFloat()) } catch (e: Throwable) { Log.e("SF","fov setter",e) } 
+            }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
+        
         view!!.findViewById<SeekBar>(R.id.seek_smooth).setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { try { nativeSetSmooth(p / 100f) } catch (_: Throwable) {} }
+            override fun onProgressChanged(s: SeekBar?, p: Int, f: Boolean) { 
+                try { nativeSetSmooth(p / 100f) } catch (e: Throwable) { Log.e("SF","smooth setter",e) } 
+            }
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {}
         })
     }
 
-    fun hide() { view?.let { try { wm.removeView(it) } catch (_: Throwable) {} }; view = null }
+    fun hide() { 
+        view?.let { try { wm.removeView(it) } catch (_: Throwable) {} }
+        view = null 
+    }
 
     private fun setupDrag(handle: View) {
         var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
@@ -55,4 +87,6 @@ class FloatingMenu(private val ctx: Context, private val wm: WindowManager) {
             }
         }
     }
+    
+    // no companion object — prevents double-load crash
 }
