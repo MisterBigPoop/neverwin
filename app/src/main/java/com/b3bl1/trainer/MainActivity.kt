@@ -11,6 +11,7 @@ import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
 
+    private external fun nativeStatus(): String
     private var libLoaded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -20,25 +21,19 @@ class MainActivity : AppCompatActivity() {
         val status = findViewById<TextView>(R.id.status)
         val btn = findViewById<Button>(R.id.btn_start)
 
-        // lazy load inside onCreate, never in companion init
         try {
             System.loadLibrary("trainer")
             libLoaded = true
-            status.text = "lib loaded"
+            val s = nativeStatus()
+            status.text = "lib OK — $s"
             status.setTextColor(0xFF00FF00.toInt())
-            Log.i("SF", "library loaded successfully")
-        } catch (e: UnsatisfiedLinkError) {
-            libLoaded = false
-            status.text = "LIB ERROR:\n${e.message}"
-            status.setTextColor(0xFFFF0000.toInt())
-            btn.isEnabled = false
-            Log.e("SF", "loadLibrary failed", e)
+            Log.i("SF", "loaded: $s")
         } catch (e: Throwable) {
             libLoaded = false
-            status.text = "UNKNOWN:\n${e.javaClass.simpleName}: ${e.message}"
+            status.text = "LIB FAIL:\n${e.javaClass.simpleName}: ${e.message}"
             status.setTextColor(0xFFFF0000.toInt())
             btn.isEnabled = false
-            Log.e("SF", "unexpected error during load", e)
+            Log.e("SF", "load failed", e)
         }
 
         btn.setOnClickListener {
@@ -51,13 +46,9 @@ class MainActivity : AppCompatActivity() {
             try {
                 startService(Intent(this, OverlayService::class.java))
                 status.text = "overlay started"
-                Log.i("SF", "service launched")
             } catch (e: Throwable) {
-                status.text = "SERVICE FAIL:\n${e.message}"
-                Log.e("SF", "startService crashed", e)
+                status.text = "SERVICE FAIL: ${e.message}"
             }
         }
     }
-
-    // NO companion object here — that was killing the app before UI appeared
 }
