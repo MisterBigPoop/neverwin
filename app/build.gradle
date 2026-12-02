@@ -1,43 +1,57 @@
-name: Build Android APK
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
 
-on:
-  workflow_dispatch:
-  push:
-    branches:
-      - main
-      - master
+android {
+    namespace 'com.b3bl1.trainer'
+    compileSdk 34
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
+    defaultConfig {
+        applicationId "com.b3bl1.trainer"
+        minSdk 26
+        targetSdk 33
+        versionCode 1
+        versionName "1.0"
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.18.1"
+        }
+    }
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
 
-      - name: Install Android SDK
-        run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.5'
+    kotlinOptions {
+        jvmTarget = '17'
+    }
 
-      - name: Build APK
-        run: gradle --no-daemon assembleDebug
+    packagingOptions {
+        doNotStrip "**/*.so"
+    }
+}
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: StandFade-Trainer
-          path: app/build/outputs/apk/debug/app-debug.apk
+dependencies {
+    implementation 'androidx.core:core-ktx:1.12.0'
+    implementation 'androidx.appcompat:appcompat:1.6.1'
+    implementation 'androidx.constraintlayout:constraintlayout:2.1.4'
+}
