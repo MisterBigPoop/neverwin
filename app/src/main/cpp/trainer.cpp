@@ -1,10 +1,13 @@
-#include <jni.h>
-#include <android/log.h>
+// language: C++, file: trainer.cpp, target: Android ARM64, Unity IL2CPP, external root
+// *StandFade: ESP (skeleton+HP), Aimbot (smooth), Silent Aim (snap-restore), floating GUI bridge*
+// *JNI prefixes MUST match namespace com.b3bl1.trainer and class names exactly*
+
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
-#include <dlfcn.h>
+#include <jni.h>
+#include <android/log.h>
 #include <cstdint>
 #include <cstring>
 #include <cmath>
@@ -20,6 +23,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "SF", __VA_ARGS__)
@@ -28,6 +33,7 @@
 namespace off {
     constexpr uintptr_t PM_TYPEINFO   = 0x10995B0;
     constexpr uintptr_t CLASS_STATIC  = 0xB8;
+    constexpr uintptr_t PM_DICT       = 0x20;
     constexpr uintptr_t PM_HASHSET    = 0x28;
     constexpr uintptr_t CTRL_BIPED    = 0x30;
     constexpr uintptr_t CTRL_LOCAL    = 0x44;
@@ -62,11 +68,11 @@ using Mat4 = float[16];
 static const int kConn[][2] = {{0,1},{1,2},{2,3},{3,12},{12,13},{13,14},{14,15},
     {12,16},{16,17},{17,18},{2,4},{4,5},{5,6},{6,7},{2,8},{8,9},{9,10},{10,11}};
 
-class MemIO {
+class RootMem {
     int fd = -1;
     std::mutex mtx;
 public:
-    ~MemIO() { if (fd>=0) close(fd); }
+    ~RootMem() { if (fd>=0) close(fd); }
     bool Open(int pid) {
         char p[64]; snprintf(p, sizeof(p), "/proc/%d/mem", pid);
         fd = open(p, O_RDWR);
@@ -92,7 +98,7 @@ struct Player {
     uintptr_t ctrl=0; Vec3 pos{}; float hp=0,maxhp=0; uint8_t team=0;
     bool local=false; Vec3 bones[BONE_COUNT]{}; bool skelOk=false; bool alive=false;
 };
-static MemIO g_mem;
+static RootMem g_mem;
 static uintptr_t g_il2cpp=0, g_pm=0;
 static std::vector<Player> g_players;
 static std::mutex g_gm;
@@ -193,157 +199,4 @@ static void AimTick() {
     if (!loc) return;
     uintptr_t pmc=g_mem.Ptr(loc->ctrl+off::CTRL_MAINCAM);
     if (!pmc) return;
-    uintptr_t cam=g_mem.Ptr(pmc+0x18); if (!cam) return;
-    Mat4 view,proj;
-    if (!g_mem.Read(cam+off::CAM_VIEW,view,64)) return;
-    if (!g_mem.Read(cam+off::CAM_PROJ,proj,64)) return;
-    Vec3 cp = ReadWorld(g_mem.Ptr(cam+0x08));
-    float best=g_cfg.fov.load(), bx=0,by=0,bz=0; bool found=false;
-    for (auto& p:g_players) {
-        if (p.local||!p.alive) continue;
-        Vec3 hs; if (!p.skelOk||!W2S(view,proj,g_sw,g_sh,p.bones[Head],hs)) continue;
-        float d=std::hypot(hs.x-g_sw/2, hs.y-g_sh/2);
-        if (d<best){best=d;bx=p.bones[Head].x;by=p.bones[Head].y;bz=p.bones[Head].z;found=true;}
-    }
-    if (!found) return;
-    Vec3 dl{bx-cp.x, by-cp.y, bz-cp.z};
-    float pitch=std::atan2(-dl.y,std::hypot(dl.x,dl.z))*57.29578f;
-    float yaw=std::atan2(dl.z,dl.x)*57.29578f;
-    uintptr_t ac=g_mem.Ptr(loc->ctrl+off::CTRL_AIM); if (!ac) return;
-    if (g_cfg.silent.load()) {
-        auto now=std::chrono::steady_clock::now();
-        if (!g_sil.armed){ g_sil.sp=g_mem.F32(ac+off::AIM_PITCH); g_sil.sy=g_mem.F32(ac+off::AIM_YAW);
-            g_sil.armed=true; g_sil.t=now;
-            g_mem.Write(ac+off::AIM_PITCH,&pitch,4); g_mem.Write(ac+off::AIM_YAW,&yaw,4);
-        } else if (std::chrono::duration_cast<std::chrono::milliseconds>(now-g_sil.t).count()>=16){
-            g_mem.Write(ac+off::AIM_PITCH,&g_sil.sp,4); g_mem.Write(ac+off::AIM_YAW,&g_sil.sy,4);
-            g_sil.armed=false; }
-    } else {
-        float s=g_cfg.smooth.load();
-        float cp2=g_mem.F32(ac+off::AIM_PITCH), cy2=g_mem.F32(ac+off::AIM_YAW);
-        float np=cp2+(pitch-cp2)*(1-s), ny=cy2+(yaw-cy2)*(1-s);
-        g_mem.Write(ac+off::AIM_PITCH,&np,4); g_mem.Write(ac+off::AIM_YAW,&ny,4);
-    }
-}
-
-static void LogicLoop(){ while(g_run.load()){ PollPlayers(); AimTick();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50)); } }
-
-static const char* VS="attribute vec2 a;uniform vec2 s;void main(){gl_Position=vec4(a.x/s.x*2.-1.,1.-a.y/s.y*2.,0.,1.);}";
-static const char* FS="precision mediump float;uniform vec4 c;void main(){gl_FragColor=c;}";
-struct Overlay { ANativeWindow* win; EGLDisplay dpy; EGLContext ctx; EGLSurface srf;
-    GLuint prog, vbo; int locA, locS, locC; };
-static Overlay g_ov{};
-static std::vector<float> g_verts;
-static std::vector<std::array<float,4>> g_cols;
-
-static void DrawLines(){
-    if (g_verts.empty()) return;
-    glUseProgram(g_ov.prog);
-    glUniform2f(g_ov.locS, g_sw, g_sh);
-    glBindBuffer(GL_ARRAY_BUFFER, g_ov.vbo);
-    glBufferData(GL_ARRAY_BUFFER, g_verts.size()*4, g_verts.data(), GL_DYNAMIC_DRAW);
-    glEnableVertexAttribArray(g_ov.locA);
-    glVertexAttribPointer(g_ov.locA,2,GL_FLOAT,GL_FALSE,0,0);
-    for (size_t i=0;i<g_cols.size();i++)
-        { glUniform4fv(g_ov.locC,1,g_cols[i].data());
-          glDrawArrays(GL_LINES,(GLint)i*2,2); }
-    g_verts.clear(); g_cols.clear();
-}
-static void Line(float x1,float y1,float x2,float y2,float r,float g,float b,float a){
-    g_verts.insert(g_verts.end(),{x1,y1,x2,y2}); g_cols.push_back({r,g,b,a}); }
-
-static void RenderLoop(){
-    while(g_run.load()){
-        glClearColor(0,0,0,0); glClear(GL_COLOR_BUFFER_BIT);
-        glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
-        if (g_cfg.esp.load()) {
-            std::lock_guard<std::mutex> lk(g_gm);
-            const Player* loc=nullptr; for(auto&p:g_players) if(p.local){loc=&p;break;}
-            for (auto& p:g_players){
-                if (p.local||!p.alive) continue;
-                if (loc && p.team==loc->team) continue;
-                uintptr_t pmc=g_mem.Ptr(p.ctrl+off::CTRL_MAINCAM);
-                if (!pmc) continue;
-                uintptr_t cam=g_mem.Ptr(pmc+0x18); if(!cam) continue;
-                Mat4 view,proj;
-                if (!g_mem.Read(cam+off::CAM_VIEW,view,64)) continue;
-                if (!g_mem.Read(cam+off::CAM_PROJ,proj,64)) continue;
-                if (p.skelOk) for (auto& c:kConn){
-                    Vec3 a,b; if(!W2S(view,proj,g_sw,g_sh,p.bones[c[0]],a)) continue;
-                    if(!W2S(view,proj,g_sw,g_sh,p.bones[c[1]],b)) continue;
-                    Line(a.x,a.y,b.x,b.y,1.f,0.f,0.f,1.f);
-                }
-                Vec3 head; if (W2S(view,proj,g_sw,g_sh,p.bones[Head],head)){
-                    float h=60.f, r=p.hp/(p.maxhp>0?p.maxhp:1);
-                    Line(head.x-10,head.y,head.x-10,head.y+h,1,1,1,1);
-                    Line(head.x-10,head.y+h*(1-r),head.x-10,head.y+h,0,1,0,1);
-                }
-            }
-        }
-        DrawLines();
-        if (g_ov.dpy && g_ov.srf) eglSwapBuffers(g_ov.dpy, g_ov.srf);
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
-    }
-}
-
-static std::thread g_logic, g_render;
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_b3bl1_trainer_OverlayService_nativeStart(JNIEnv* env, jobject, jobject surface,
-                                                jint sw, jint sh){
-    LOGI("nativeStart begin");
-    int pid = FindGamePid();
-    if (!pid) { LOGE("game not running"); return JNI_FALSE; }
-    if (!g_mem.Open(pid)) { LOGE("mem open failed — need KernelSU grant"); return JNI_FALSE; }
-    g_il2cpp = FindLibBase(pid, "libil2cpp.so");
-    if (!g_il2cpp) { LOGE("libil2cpp not found"); return JNI_FALSE; }
-    g_pm = g_mem.Ptr(g_il2cpp + off::PM_TYPEINFO + off::CLASS_STATIC);
-    LOGI("il2cpp=%lx pm=%lx", g_il2cpp, g_pm);
-    if (!g_pm) { LOGE("pm null"); return JNI_FALSE; }
-    g_sw = sw; g_sh = sh;
-
-    g_ov.win = ANativeWindow_fromSurface(env, surface);
-    if (!g_ov.win) { LOGE("surface fail"); return JNI_FALSE; }
-    g_ov.dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    if (!eglInitialize(g_ov.dpy, nullptr, nullptr)) { LOGE("egl init"); return JNI_FALSE; }
-    EGLint at[]={EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
-                 EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_NONE};
-    EGLConfig cfg; int n;
-    if (!eglChooseConfig(g_ov.dpy,at,&cfg,1,&n)||n==0) { LOGE("egl cfg"); return JNI_FALSE; }
-    EGLint ca[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
-    g_ov.ctx=eglCreateContext(g_ov.dpy,cfg,EGL_NO_CONTEXT,ca);
-    if (g_ov.ctx==EGL_NO_CONTEXT) { LOGE("egl ctx"); return JNI_FALSE; }
-    g_ov.srf=eglCreateWindowSurface(g_ov.dpy,cfg,g_ov.win,nullptr);
-    if (g_ov.srf==EGL_NO_SURFACE) { LOGE("egl srf"); return JNI_FALSE; }
-    if (!eglMakeCurrent(g_ov.dpy,g_ov.srf,g_ov.srf,g_ov.ctx)) { LOGE("egl cur"); return JNI_FALSE; }
-    GLuint vs=glCreateShader(GL_VERTEX_SHADER), fs=glCreateShader(GL_FRAGMENT_SHADER);
-    glShaderSource(vs,1,&VS,nullptr); glCompileShader(vs);
-    glShaderSource(fs,1,&FS,nullptr); glCompileShader(fs);
-    g_ov.prog=glCreateProgram(); glAttachShader(g_ov.prog,vs); glAttachShader(g_ov.prog,fs);
-    glLinkProgram(g_ov.prog);
-    g_ov.locA=glGetAttribLocation(g_ov.prog,"a");
-    g_ov.locS=glGetUniformLocation(g_ov.prog,"s");
-    g_ov.locC=glGetUniformLocation(g_ov.prog,"c");
-    glGenBuffers(1,&g_ov.vbo);
-    g_run.store(true);
-    g_logic=std::thread(LogicLoop); g_render=std::thread(RenderLoop);
-    LOGI("started");
-    return JNI_TRUE;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_b3bl1_trainer_OverlayService_nativeStop(JNIEnv*, jobject){
-    g_run.store(false);
-    if (g_logic.joinable()) g_logic.join();
-    if (g_render.joinable()) g_render.join();
-}
-
-#define SETTER(name, field, type, jtype) \
-extern "C" JNIEXPORT void JNICALL \
-Java_com_b3bl1_trainer_FloatingMenu_nativeSet##name(JNIEnv*, jobject, jtype v){ g_cfg.field=v; }
-SETTER(Esp, esp, bool, jboolean)
-SETTER(Aim, aim, bool, jboolean)
-SETTER(Silent, silent, bool, jboolean)
-SETTER(Fov, fov, float, jfloat)
-SETTER(Smooth, smooth, float, jfloat)
+    uintptr_t cam
